@@ -75,6 +75,12 @@ async def websocket_endpoint(websocket: WebSocket, user_id: str):
                     "is_typing": msg.get("is_typing", True),
                 }))
 
+            elif msg_type == "read_receipt":
+                await manager.send_to_user(msg["to"], json.dumps({
+                    "type": "read_receipt",
+                    "from": user_id,
+                }))
+
     except WebSocketDisconnect:
         manager.disconnect(user_id)
         await manager.broadcast_status(user_id, "offline")
