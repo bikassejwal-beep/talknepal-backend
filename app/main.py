@@ -1,6 +1,8 @@
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
 import uvicorn
 import json
 from typing import Dict, List
@@ -9,6 +11,16 @@ from app.routers import auth, chat, call, status, users
 from app.services.connection_manager import ConnectionManager
 
 app = FastAPI(title="TalkNepal API", version="1.0.0")
+
+class CORSMiddlewareCustom(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        response.headers["Access-Control-Allow-Methods"] = "*"
+        response.headers["Access-Control-Allow-Headers"] = "*"
+        return response
+
+app.add_middleware(CORSMiddlewareCustom)
 
 app.add_middleware(
     CORSMiddleware,
@@ -45,6 +57,7 @@ async def websocket_endpoint(websocket: WebSocket, user_id: str):
                     "message": msg["message"],
                     "timestamp": msg.get("timestamp"),
                     "media_url": msg.get("media_url"),
+                    "message_type": msg.get("message_type", "text"),
                 }))
 
             elif msg_type in ("call_offer", "call_answer", "ice_candidate", "call_end"):
