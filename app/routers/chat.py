@@ -4,8 +4,7 @@ from datetime import datetime
 from typing import Optional, List
 import shutil, os, uuid
 from app.services.database import db
-from app.routers.auth import SECRET_KEY, ALGORITHM
-from jose import jwt
+from bson import ObjectId
 
 router = APIRouter()
 UPLOAD_DIR = "static/media"
@@ -20,11 +19,6 @@ class MessageRequest(BaseModel):
     message_type: str = "text"
 
 
-def get_user_id(token: str) -> str:
-    payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-    return payload.get("sub")
-
-
 @router.post("/send")
 async def send_message(req: MessageRequest):
     msg = {
@@ -35,6 +29,7 @@ async def send_message(req: MessageRequest):
         "message_type": req.message_type,
         "timestamp": datetime.utcnow(),
         "is_read": False,
+        "is_delivered": False,
         "is_deleted": False,
     }
     result = await db.messages.insert_one(msg)
@@ -60,7 +55,6 @@ async def get_chat_history(user1: str, user2: str, limit: int = 50):
 
 @router.delete("/message/{message_id}")
 async def delete_message(message_id: str, for_everyone: bool = False):
-    from bson import ObjectId
     if for_everyone:
         await db.messages.update_one(
             {"_id": ObjectId(message_id)},
@@ -95,9 +89,18 @@ async def upload_media(file: UploadFile = File(...)):
 async def mark_as_read(from_user: str, to_user: str):
     await db.messages.update_many(
         {"from_user": from_user, "to_user": to_user, "is_read": False},
-        {"$set": {"is_read": True}}
+        {"$set": {"is_read": True, "is_delivered": True}}
     )
     return {"status": "marked as read"}
+
+
+@router.patch("/delivered/{from_user}/{to_user}")
+async def mark_delivered(from_user: str, to_user: str):
+    await db.messages.update_many(
+        {"from_user": from_user, "to_user": to_user, "is_delivered": False},
+        {"$set": {"is_delivered": True}}
+    )
+    return {"status": "delivered"}
 
 
 @router.get("/unread-count/{user_id}")
@@ -108,6 +111,8 @@ async def unread_count(user_id: str):
     ]
     result = await db.messages.aggregate(pipeline).to_list(length=100)
     return {"unread": {r["_id"]: r["count"] for r in result}}
+
+
 @router.get("/last-message/{user1}/{user2}")
 async def get_last_message(user1: str, user2: str):
     msg = await db.messages.find_one({
@@ -117,7 +122,7 @@ async def get_last_message(user1: str, user2: str):
         ],
         "is_deleted": False
     }, sort=[("timestamp", -1)])
-    
+
     if msg:
         msg["_id"] = str(msg["_id"])
         msg["timestamp"] = msg["timestamp"].isoformat()
