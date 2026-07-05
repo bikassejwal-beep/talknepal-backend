@@ -108,3 +108,18 @@ async def unread_count(user_id: str):
     ]
     result = await db.messages.aggregate(pipeline).to_list(length=100)
     return {"unread": {r["_id"]: r["count"] for r in result}}
+@router.get("/last-message/{user1}/{user2}")
+async def get_last_message(user1: str, user2: str):
+    msg = await db.messages.find_one({
+        "$or": [
+            {"from_user": user1, "to_user": user2},
+            {"from_user": user2, "to_user": user1},
+        ],
+        "is_deleted": False
+    }, sort=[("timestamp", -1)])
+    
+    if msg:
+        msg["_id"] = str(msg["_id"])
+        msg["timestamp"] = msg["timestamp"].isoformat()
+        return {"message": msg}
+    return {"message": None}
