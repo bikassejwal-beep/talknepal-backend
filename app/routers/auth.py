@@ -49,7 +49,7 @@ async def signup(req: SignupRequest):
         "avatar": "",
         "status_text": "Hey there! I am using TalkNepal",
         "created_at": datetime.utcnow(),
-        "is_verified": True,
+        "is_verified": False,
     }
     result = await db.users.insert_one(user)
     user_id = str(result.inserted_id)
@@ -58,7 +58,7 @@ async def signup(req: SignupRequest):
     otp_store[req.phone] = otp
     print(f"[OTP] {req.phone} -> {otp}")
 
-    return {"message": "OTP sent to your phone", "user_id": user_id}
+    return {"message": "OTP sent", "user_id": user_id}
 
 
 @router.post("/verify-otp")
@@ -84,7 +84,7 @@ async def login(req: LoginRequest):
         raise HTTPException(status_code=401, detail="Wrong phone or password")
 
     if not user.get("is_verified"):
-        raise HTTPException(status_code=403, detail="Phone not verified. Please verify OTP first.")
+        raise HTTPException(status_code=403, detail="Phone not verified!")
 
     token = create_token(str(user["_id"]))
     return {
