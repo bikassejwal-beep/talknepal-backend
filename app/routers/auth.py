@@ -101,3 +101,32 @@ async def resend_otp(phone: str):
     otp_store[phone] = otp
     print(f"[OTP RESEND] {phone} -> {otp}")
     return {"message": "OTP resent"}
+class ForgotPasswordRequest(BaseModel):
+    phone: str
+
+class ResetPasswordRequest(BaseModel):
+    phone: str
+    otp: str
+    new_password: str
+
+@router.post("/forgot-password")
+async def forgot_password(req: ForgotPasswordRequest):
+    user = await db.users.find_one({"phone": req.phone})
+    if not user:
+        raise HTTPException(status_code=404, detail="Phone number registered xaina!")
+    otp = str(random.randint(100000, 999999))
+    otp_store[req.phone] = otp
+    print(f"[RESET OTP] {req.phone} -> {otp}")
+    return {"message": "OTP sent!"}
+
+@router.post("/reset-password")
+async def reset_password(req: ResetPasswordRequest):
+    if otp_store.get(req.phone) != req.otp:
+        raise HTTPException(status_code=400, detail="Invalid OTP!")
+    hashed = pwd_context.hash(req.new_password)
+    await db.users.update_one(
+        {"phone": req.phone},
+        {"$set": {"password": hashed}}
+    )
+    del otp_store[req.phone]
+    return {"message": "Password reset completed!"}
