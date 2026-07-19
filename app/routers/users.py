@@ -1,13 +1,19 @@
 from fastapi import APIRouter, UploadFile, File, HTTPException
 from pydantic import BaseModel
 from typing import Optional
-import shutil, os, uuid
+import cloudinary
+import cloudinary.uploader
+import os
 from app.services.database import db
 from bson import ObjectId
 
 router = APIRouter()
-UPLOAD_DIR = "static/avatars"
-os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+cloudinary.config(
+    cloud_name="ctvrnmud",
+    api_key="594445623538713",
+    api_secret=os.getenv("CLOUDINARY_SECRET", ""),
+)
 
 
 class UpdateProfile(BaseModel):
@@ -39,12 +45,15 @@ async def update_profile(user_id: str, req: UpdateProfile):
 
 @router.post("/avatar/{user_id}")
 async def upload_avatar(user_id: str, file: UploadFile = File(...)):
-    ext = file.filename.split(".")[-1]
-    filename = f"{uuid.uuid4()}.{ext}"
-    path = os.path.join(UPLOAD_DIR, filename)
-    with open(path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-    avatar_url = f"/static/avatars/{filename}"
+    contents = await file.read()
+    result = cloudinary.uploader.upload(
+        contents,
+        folder="talknepal/avatars",
+        public_id=f"avatar_{user_id}",
+        overwrite=True,
+        transformation=[{"width": 300, "height": 300, "crop": "fill", "gravity": "face"}]
+    )
+    avatar_url = result["secure_url"]
     await db.users.update_one({"_id": ObjectId(user_id)}, {"$set": {"avatar": avatar_url}})
     return {"avatar_url": avatar_url}
 
@@ -53,11 +62,9 @@ async def upload_avatar(user_id: str, file: UploadFile = File(...)):
 async def search_users(name: str = ""):
     if not name or len(name) < 2:
         return {"users": []}
-
     users = await db.users.find(
         {"name": {"$regex": name, "$options": "i"}}
     ).limit(20).to_list(length=20)
-
     for u in users:
         u["_id"] = str(u["_id"])
         u.pop("password", None)
