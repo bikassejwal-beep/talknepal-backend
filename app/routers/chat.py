@@ -2,9 +2,11 @@ from fastapi import APIRouter, HTTPException, UploadFile, File, Depends
 from pydantic import BaseModel
 from datetime import datetime
 from typing import Optional, List
-import shutil, os, uuid
+import os
 from app.services.database import db
-from bson import ObjectId
+from app.services.security import current_user, require_self, oid
+from app.services.blocks import blocked_ids
+from app.services.uploads import save_upload, CHAT_EXT
 
 router = APIRouter()
 UPLOAD_DIR = "static/media"
@@ -20,7 +22,10 @@ class MessageRequest(BaseModel):
 
 
 @router.post("/send")
-async def send_message(req: MessageRequest):
+async def send_message(req: MessageRequest, me: str = Depends(current_user)):
+    require_self(req.from_user, me)
+    if req.to_user in await blocked_ids(me):
+        return {"message_id": None, "status": "sent"}  # silently dropped
     msg = {
         "from_user": req.from_user,
         "to_user": req.to_user,
@@ -37,7 +42,10 @@ async def send_message(req: MessageRequest):
 
 
 @router.get("/history/{user1}/{user2}")
-async def get_chat_history(user1: str, user2: str, limit: int = 50):
+async def get_chat_history(user1: str, user2: str, limit: int = 50, me: str = Depends(current_user)):
+    if me not in (user1, user2):
+        raise HTTPException(status_code=403, detail="Not allowed")
+    limit = max(1, min(limit, 100))
     messages = await db.messages.find({
         "$or": [
             {"from_user": user1, "to_user": user2},
@@ -54,39 +62,27 @@ async def get_chat_history(user1: str, user2: str, limit: int = 50):
 
 
 @router.delete("/message/{message_id}")
-async def delete_message(message_id: str, for_everyone: bool = False):
+async def delete_message(message_id: str, for_everyone: bool = False, me: str = Depends(current_user)):
+    msg = await db.messages.find_one({"_id": oid(message_id)})
+    if not msg or msg["from_user"] != me:
+        raise HTTPException(status_code=404, detail="Message not found")
     if for_everyone:
-        await db.messages.update_one(
-            {"_id": ObjectId(message_id)},
-            {"$set": {"is_deleted": True, "message": "This message was deleted"}}
-        )
+        update = {"is_deleted": True, "message": "This message was deleted", "media_url": None}
     else:
-        await db.messages.update_one(
-            {"_id": ObjectId(message_id)},
-            {"$set": {"deleted_for_sender": True}}
-        )
+        update = {"deleted_for_sender": True}
+    await db.messages.update_one({"_id": msg["_id"]}, {"$set": update})
     return {"status": "deleted"}
 
 
 @router.post("/upload-media")
-async def upload_media(file: UploadFile = File(...)):
-    ext = file.filename.split(".")[-1]
-    filename = f"{uuid.uuid4()}.{ext}"
-    path = os.path.join(UPLOAD_DIR, filename)
-
-    with open(path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-
-    file_size_mb = os.path.getsize(path) / (1024 * 1024)
-    if file_size_mb > 16:
-        os.remove(path)
-        raise HTTPException(status_code=400, detail="File too large. Max 16MB allowed.")
-
+async def upload_media(file: UploadFile = File(...), me: str = Depends(current_user)):
+    filename, _ = await save_upload(file, UPLOAD_DIR, CHAT_EXT)
     return {"media_url": f"/static/media/{filename}", "filename": filename}
 
 
 @router.patch("/read/{from_user}/{to_user}")
-async def mark_as_read(from_user: str, to_user: str):
+async def mark_as_read(from_user: str, to_user: str, me: str = Depends(current_user)):
+    require_self(to_user, me)
     await db.messages.update_many(
         {"from_user": from_user, "to_user": to_user, "is_read": False},
         {"$set": {"is_read": True, "is_delivered": True}}
@@ -95,7 +91,8 @@ async def mark_as_read(from_user: str, to_user: str):
 
 
 @router.patch("/delivered/{from_user}/{to_user}")
-async def mark_delivered(from_user: str, to_user: str):
+async def mark_delivered(from_user: str, to_user: str, me: str = Depends(current_user)):
+    require_self(to_user, me)
     await db.messages.update_many(
         {"from_user": from_user, "to_user": to_user, "is_delivered": False},
         {"$set": {"is_delivered": True}}
@@ -104,7 +101,8 @@ async def mark_delivered(from_user: str, to_user: str):
 
 
 @router.get("/unread-count/{user_id}")
-async def unread_count(user_id: str):
+async def unread_count(user_id: str, me: str = Depends(current_user)):
+    require_self(user_id, me)
     pipeline = [
         {"$match": {"to_user": user_id, "is_read": False}},
         {"$group": {"_id": "$from_user", "count": {"$sum": 1}}}
@@ -114,7 +112,9 @@ async def unread_count(user_id: str):
 
 
 @router.get("/last-message/{user1}/{user2}")
-async def get_last_message(user1: str, user2: str):
+async def get_last_message(user1: str, user2: str, me: str = Depends(current_user)):
+    if me not in (user1, user2):
+        raise HTTPException(status_code=403, detail="Not allowed")
     msg = await db.messages.find_one({
         "$or": [
             {"from_user": user1, "to_user": user2},

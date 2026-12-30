@@ -1,30 +1,26 @@
-from fastapi import WebSocket
-from typing import Dict
 import json
+from typing import Dict, Set
+
+from fastapi import WebSocket
 
 
 class ConnectionManager:
     def __init__(self):
-        self.active_connections: Dict[str, WebSocket] = {}
+        # one user can have several sockets (home screen + chat screen)
+        self.active_connections: Dict[str, Set[WebSocket]] = {}
 
-    async def connect(self, user_id: str, websocket: WebSocket):
-        await websocket.accept()
-        self.active_connections[user_id] = websocket
-        await self.broadcast_status(user_id, "online")
+    def add(self, user_id: str, websocket: WebSocket):
+        self.active_connections.setdefault(user_id, set()).add(websocket)
 
-    def disconnect(self, user_id: str):
-        self.active_connections.pop(user_id, None)
+    def disconnect(self, user_id: str, websocket: WebSocket):
+        sockets = self.active_connections.get(user_id, set())
+        sockets.discard(websocket)
+        if not sockets:
+            self.active_connections.pop(user_id, None)
 
     async def send_to_user(self, user_id: str, message: str):
-        ws = self.active_connections.get(user_id)
-        if ws:
-            await ws.send_text(message)
-
-    async def broadcast_status(self, user_id: str, status: str):
-        msg = json.dumps({"type": "user_status", "user_id": user_id, "status": status})
-        for uid, ws in self.active_connections.items():
-            if uid != user_id:
-                try:
-                    await ws.send_text(msg)
-                except Exception:
-                    pass
+        for ws in list(self.active_connections.get(user_id, ())):
+            try:
+                await ws.send_text(message)
+            except Exception:
+                self.disconnect(user_id, ws)

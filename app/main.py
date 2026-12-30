@@ -1,26 +1,17 @@
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.requests import Request
 import uvicorn
+import asyncio
 import json
 from typing import Dict, List
 
 from app.routers import auth, chat, call, status, users
 from app.services.connection_manager import ConnectionManager
+from app.services.security import read_token
+from app.services.blocks import blocked_ids
 
 app = FastAPI(title="TalkNepal API", version="1.0.0")
-
-class CORSMiddlewareCustom(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
-        response = await call_next(request)
-        response.headers["Access-Control-Allow-Origin"] = "*"
-        response.headers["Access-Control-Allow-Methods"] = "*"
-        response.headers["Access-Control-Allow-Headers"] = "*"
-        return response
-
-app.add_middleware(CORSMiddlewareCustom)
 
 app.add_middleware(
     CORSMiddleware,
@@ -43,12 +34,27 @@ app.mount("/static", StaticFiles(directory="static"), name="static")
 
 @app.websocket("/ws/{user_id}")
 async def websocket_endpoint(websocket: WebSocket, user_id: str):
-    await manager.connect(user_id, websocket)
+    await websocket.accept()
+    # first message must be {"type": "auth", "token": ...}; a token in the URL would end up in logs
+    try:
+        first = json.loads(await asyncio.wait_for(websocket.receive_text(), timeout=10))
+        ok = first.get("type") == "auth" and await read_token(first.get("token")) == user_id
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        ok = False
+    if not ok:
+        await websocket.close(code=1008)
+        return
+
+    manager.add(user_id, websocket)
     try:
         while True:
             data = await websocket.receive_text()
             msg = json.loads(data)
             msg_type = msg.get("type")
+            if msg.get("to") in await blocked_ids(user_id):
+                continue
 
             if msg_type == "chat_message":
                 await manager.send_to_user(msg["to"], json.dumps({
@@ -82,8 +88,9 @@ async def websocket_endpoint(websocket: WebSocket, user_id: str):
                 }))
 
     except WebSocketDisconnect:
-        manager.disconnect(user_id)
-        await manager.broadcast_status(user_id, "offline")
+        pass
+    finally:
+        manager.disconnect(user_id, websocket)
 
 
 @app.get("/")
